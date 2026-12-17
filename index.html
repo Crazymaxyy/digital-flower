@@ -10,10 +10,6 @@
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
-      <radialGradient id="petalfill" cx="50%" cy="100%" r="100%">
-        <stop offset="0" stop-color="#0b0507"/>
-        <stop offset="1" stop-color="#2a0812"/>
-      </radialGradient>
       <linearGradient id="leafgrad" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0" stop-color="#1f4d2a"/>
         <stop offset="1" stop-color="#0f2a17"/>
@@ -22,19 +18,13 @@
   </svg>
 
   <main id="page">
-    <div id="stemwrap" class="zoomable"></div>
-
     <section id="bloom">
-      <div id="zoomer" class="zoomable">
-        <div id="scene">
-          <div id="tilt"><div id="spin"></div></div>
-        </div>
-      </div>
+      <div id="loading">a rose is growing…</div>
+      <canvas id="gl" aria-label="A 3D rose made of the words I like you, in many languages"></canvas>
       <div id="hint">Tap any word<span>Scroll down ↓</span></div>
     </section>
-
+    <div id="stemwrap" class="zoomable"></div>
     <section id="leaves"></section>
-
     <section id="end">
       <p class="big" id="end-text"></p>
       <p class="small" id="end-count"></p>
@@ -52,6 +42,6 @@
   <button id="share" type="button">Send</button>
 
   <script src="languages.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
