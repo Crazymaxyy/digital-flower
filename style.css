@@ -25,10 +25,7 @@ tspan.hit { fill: #fff; font-weight: 800; }
 }
 #tilt, #spin { position: absolute; inset: 0; transform-style: preserve-3d; }
 #tilt { transform: rotateX(18deg) scale(.55); animation: tilt 4.2s cubic-bezier(.3,.6,.2,1) .1s forwards; }
-#spin { animation: sway 9s ease-in-out 4.5s infinite; }
-html.zoomed #spin { animation-play-state: paused; }
 @keyframes tilt { to { transform: rotateX(40deg) scale(1); } }
-@keyframes sway { 0%,100% { transform: rotateZ(0); } 50% { transform: rotateZ(9deg); } }
 
 .petal3d {
   position: absolute; display: block; overflow: visible;
@@ -54,8 +51,9 @@ html.scrolled #hint, html.zoomed #hint { opacity: 0 !important; animation: none;
 @keyframes bob { 50% { transform: translateY(5px); } }
 
 /* ---------- stem and leaves ---------- */
-#stemwrap { position: absolute; left: 0; right: 0; z-index: 0; opacity: 0; transition: opacity 1.2s, transform .8s cubic-bezier(.3,.7,.2,1); }
+#stemwrap { position: absolute; left: 0; right: 0; z-index: 0; opacity: 0; transition: opacity 1.2s; }
 #stemwrap.on { opacity: 1; }
+#stemwrap.zoomable { transition: opacity 1.2s, transform .8s cubic-bezier(.3,.7,.2,1); }
 #stemwrap svg { display: block; width: 100%; height: 100%; overflow: visible; }
 
 #leaves { position: relative; z-index: 1; padding-top: 4svh; }
@@ -78,8 +76,7 @@ html.scrolled #hint, html.zoomed #hint { opacity: 0 !important; animation: none;
 #card {
   position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
   max-width: 520px; margin: 0 auto; padding: 18px 20px 14px; border-radius: 20px;
-  background: rgba(24, 8, 13, .92); border: 1px solid rgba(255,140,160,.22);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  background: #18080d; border: 1px solid rgba(255,140,160,.22);
   text-align: center; z-index: 20;
   transform: translateY(130%); transition: transform .5s cubic-bezier(.3,.7,.2,1);
 }

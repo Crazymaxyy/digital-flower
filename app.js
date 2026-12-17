@@ -91,7 +91,7 @@
       svg.style.setProperty("--o", cs(-ring.off / 400));
       svg.style.setProperty("--open", ring.open + "deg");
       svg.style.animationDelay = (ring.delay + j * 0.06).toFixed(2) + "s";
-      el("path", { d: shapeD(PETAL, { s: 1 }), fill: "url(#petalfill)", "fill-opacity": 0.94 }, svg);
+      el("path", { d: shapeD(PETAL, { s: 1 }), fill: "url(#petalfill)" }, svg);
       ring.colors.forEach(function (color, ci) {
         writeAlong(svg, shapeD(PETAL, { s: contourScales[ci] }), (ci === 0 ? 6.2 : 5.2 - ci * 0.25) / ring.s, color);
       });
@@ -111,6 +111,14 @@
     }
     writeAlong(core, "M" + pts.join(" L"), 4.6, arm ? "#ffb3c2" : "#ff7f98");
   });
+
+  // Use the first photo path that loads (inside photos/ or next to index.html).
+  function setPhoto(img, srcs) {
+    var probe = new Image();
+    probe.onload = function () { img.setAttribute("href", srcs[0]); img.setAttributeNS(XL, "xlink:href", srcs[0]); };
+    probe.onerror = function () { if (srcs.length > 1) setPhoto(img, srcs.slice(1)); };
+    probe.src = srcs[0];
+  }
 
   // ---------- leaves (one block per photo, revealed on scroll) ----------
   var leavesEl = document.getElementById("leaves");
@@ -132,9 +140,7 @@
       x: bb.x, y: bb.y, width: bb.width, height: bb.height,
       preserveAspectRatio: "xMidYMid slice", "clip-path": "url(#leafclip" + i + ")"
     }, g);
-    var src = "photos/leaf" + (i + 1) + ".jpg";
-    img.setAttribute("href", src);
-    img.setAttributeNS(XL, "xlink:href", src);
+    setPhoto(img, ["photos/leaf" + (i + 1) + ".jpg", "leaf" + (i + 1) + ".jpg"]);
     el("path", { d: d, fill: "none", stroke: "#2f6b3c", "stroke-width": 1.6 }, g);
     writeAlong(g, d, 7, "#8fe09c");
   }
@@ -158,26 +164,26 @@
     stemwrap.innerHTML = "";
     var svg = el("svg", { viewBox: "0 0 " + W + " " + stemH, preserveAspectRatio: "none" }, stemwrap);
     var cx = W / 2;
-    [-5, 0, 5].forEach(function (dx, n) {
-      var pts = [];
-      for (var y = 0; y <= stemH; y += 8) pts.push((cx + dx + 2 * Math.sin(y / 70)).toFixed(1) + "," + y);
-      writeAlong(svg, "M" + pts.join(" L"), 7, ["#3f8a4f", "#5fb06d", "#3f8a4f"][n]);
+    [-3, 3].forEach(function (dx, n) {
+      writeAlong(svg, "M" + (cx + dx) + ",0 L" + (cx + dx) + "," + stemH.toFixed(0), 7, ["#4f9e5e", "#6fc07c"][n]);
     });
-    growStem();
-  }
-  function growStem() {
-    var shown = window.scrollY + window.innerHeight * 0.8 - stemTop;
-    var cut = Math.max(0, stemH - Math.max(window.innerHeight * 0.25, shown));
-    stemwrap.style.clipPath = "inset(0 0 " + cut + "px 0)";
   }
   buildStem();
   setTimeout(function () { stemwrap.classList.add("on"); }, 2600);
-  window.addEventListener("scroll", function () {
-    growStem();
-    if (window.scrollY > 30) document.documentElement.classList.add("scrolled");
-  }, { passive: true });
-  var rt;
-  window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(buildStem, 200); });
+  function onScroll() {
+    if (window.scrollY > 30) {
+      document.documentElement.classList.add("scrolled");
+      window.removeEventListener("scroll", onScroll);
+    }
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  // Phones fire resize when the address bar hides; only rebuild when the width really changes.
+  var lastW = window.innerWidth, rt;
+  window.addEventListener("resize", function () {
+    if (window.innerWidth === lastW) return;
+    lastW = window.innerWidth;
+    clearTimeout(rt); rt = setTimeout(buildStem, 300);
+  });
 
   var io = new IntersectionObserver(function (entries) {
     entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("shown"); io.unobserve(e.target); } });
@@ -193,8 +199,8 @@
 
   // Ask the browser which letters are under the finger, widening the search in rings.
   function nearestSentence(x, y) {
-    for (var r = 0; r <= 48; r += 6) {
-      var steps = r ? 12 : 1;
+    for (var r = 0; r <= 40; r += 8) {
+      var steps = r ? 8 : 1;
       for (var n = 0; n < steps; n++) {
         var a = n / steps * Math.PI * 2;
         var hits = document.elementsFromPoint(x + r * Math.cos(a), y + r * Math.sin(a));
@@ -207,7 +213,7 @@
     return null;
   }
 
-  var Z = 3;
+  var Z = 2.5;
   function zoomIn(span, x, y) {
     var cont = span.closest(".zoomable");
     var r = cont.getBoundingClientRect();
