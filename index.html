@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0507">
+<title>A rose for you</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <radialGradient id="petalfill" cx="50%" cy="100%" r="100%">
+        <stop offset="0" stop-color="#0b0507"/>
+        <stop offset="1" stop-color="#2a0812"/>
+      </radialGradient>
+      <linearGradient id="leafgrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#1f4d2a"/>
+        <stop offset="1" stop-color="#0f2a17"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <main id="page">
+    <div id="stemwrap" class="zoomable"></div>
+
+    <section id="bloom">
+      <div id="zoomer" class="zoomable">
+        <div id="scene">
+          <div id="tilt"><div id="spin"></div></div>
+        </div>
+      </div>
+      <div id="hint">Tap any word<span>Scroll down ↓</span></div>
+    </section>
+
+    <section id="leaves"></section>
+
+    <section id="end">
+      <p class="big" id="end-text"></p>
+      <p class="small" id="end-count"></p>
+    </section>
+  </main>
+
+  <div id="card" aria-live="polite">
+    <div id="card-lang"></div>
+    <div id="card-native" dir="auto"></div>
+    <div id="card-en"></div>
+    <div id="card-lit"></div>
+    <div id="card-close">Tap anywhere to zoom out</div>
+  </div>
+
+  <button id="share" type="button">Send</button>
+
+  <script src="languages.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
