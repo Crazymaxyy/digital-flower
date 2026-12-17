@@ -8,28 +8,16 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <defs>
-      <linearGradient id="leafgrad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#1f4d2a"/>
-        <stop offset="1" stop-color="#0f2a17"/>
-      </linearGradient>
-    </defs>
-  </svg>
+  <div id="loading">a rose is growing…</div>
+  <canvas id="gl" aria-label="A 3D rose made of the words I like you, in many languages"></canvas>
+  <div id="hint">Tap any word<span>Scroll down ↓</span></div>
+  <div id="end">
+    <p class="big" id="end-text"></p>
+    <p class="small" id="end-count"></p>
+  </div>
 
-  <main id="page">
-    <section id="bloom">
-      <div id="loading">a rose is growing…</div>
-      <canvas id="gl" aria-label="A 3D rose made of the words I like you, in many languages"></canvas>
-      <div id="hint">Tap any word<span>Scroll down ↓</span></div>
-    </section>
-    <div id="stemwrap" class="zoomable"></div>
-    <section id="leaves"></section>
-    <section id="end">
-      <p class="big" id="end-text"></p>
-      <p class="small" id="end-count"></p>
-    </section>
-  </main>
+  <!-- Scrolling this page moves the camera down the flower. -->
+  <div id="scroller"></div>
 
   <div id="card" aria-live="polite">
     <div id="card-lang"></div>

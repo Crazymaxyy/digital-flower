@@ -1,8 +1,8 @@
 import * as THREE from "./three.module.min.js";
 
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // Words
-// ---------------------------------------------------------------------------
+// ===========================================================================
 const params = new URLSearchParams(location.search);
 let name = (params.get("name") || "Nikhila").trim();
 name = name.charAt(0).toUpperCase() + name.slice(1);
@@ -18,20 +18,13 @@ const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-se
 
 const segmenter = window.Intl && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 const graphemes = (s) => (segmenter ? Array.from(segmenter.segment(s), (x) => x.segment) : Array.from(s));
-// Scripts whose letters join or reorder: drawn as one straight run instead of letter by letter.
+// Scripts whose letters join or reorder are drawn as one straight run, not letter by letter.
 const JOINED = /[\u0590-\u08FF\u0900-\u0DFF\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
+let cursor = 0;
 
-// ---------------------------------------------------------------------------
-// Shapes (petal outline in local units, base at 0,0, tip up at -y)
-// ---------------------------------------------------------------------------
-const PETAL = { start: [0, 0], segs: [
-  [[-30, -10], [-52, -55], [-42, -92]],
-  [[-34, -114], [-12, -114], [0, -104]],
-  [[12, -114], [34, -114], [42, -92]],
-  [[52, -55], [30, -10], [0, 0]],
-] };
-const BOX = { x: -64, y: -126, w: 128, h: 132 }; // texture covers this area of the shape
-
+// ===========================================================================
+// 2D helpers: shapes, paths, text along a path
+// ===========================================================================
 function bezier(p0, c1, c2, p, t) {
   const u = 1 - t;
   return [
@@ -39,16 +32,19 @@ function bezier(p0, c1, c2, p, t) {
     u * u * u * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * p[1],
   ];
 }
-function polyline(shape, scale, map) {
+function shapePoints(shape, scale, map, steps = 40) {
   const pts = [map(shape.start[0] * scale, shape.start[1] * scale)];
   let cur = shape.start;
   for (const [c1, c2, p] of shape.segs) {
-    for (let i = 1; i <= 40; i++) {
-      const q = bezier(cur, c1, c2, p, i / 40);
+    for (let i = 1; i <= steps; i++) {
+      const q = bezier(cur, c1, c2, p, i / steps);
       pts.push(map(q[0] * scale, q[1] * scale));
     }
     cur = p;
   }
+  return pts;
+}
+function toPath(pts) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
   return { pts, cum, L: cum[cum.length - 1] };
@@ -61,22 +57,27 @@ function pointAt(path, s) {
   const a = pts[lo], b = pts[hi];
   return { x: a[0] + (b[0] - a[0]) * f, y: a[1] + (b[1] - a[1]) * f, a: Math.atan2(b[1] - a[1], b[0] - a[0]) };
 }
+function tracePath(ctx, pts) {
+  ctx.beginPath();
+  pts.forEach((p, n) => (n ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+  ctx.closePath();
+}
 
-// Draw sentences along a path. Returns the sentences drawn with points for tap lookup.
-function writeAlong(ctx, path, size, color, startCursor, highlight) {
+// Writes sentences along a path; returns where each one landed, for tap lookup.
+function writeAlong(ctx, path, size, color, startCursor, hiIndex) {
   ctx.font = `600 ${size}px ${FONT}`;
   ctx.textBaseline = "alphabetic";
   const out = [];
-  let s = size * 0.3, cursor = startCursor;
+  let s = size * 0.3, c = startCursor;
   const up = (a) => [Math.sin(a) * size * 0.35, -Math.cos(a) * size * 0.35];
-  const sep = "  ·  ", sepW = ctx.measureText(sep).width;
+  const sepW = ctx.measureText("  ·  ").width;
   while (s < path.L) {
-    const i = cursor++ % phrases.length;
+    const i = c++ % phrases.length;
     const text = phrases[i].text;
     const hit = { i, pts: [] };
-    const hi = highlight && highlight(out.length);
-    ctx.fillStyle = hi ? "#ffffff" : color;
-    if (hi) { ctx.save(); ctx.shadowColor = "rgba(255,255,255,.9)"; ctx.shadowBlur = size * 0.6; }
+    const hi = out.length === hiIndex;
+    if (hi) { ctx.save(); ctx.fillStyle = "#ffffff"; ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = size * 0.7; }
+    else ctx.fillStyle = color;
     if (JOINED.test(text)) {
       const w = ctx.measureText(text).width;
       if (s + w > path.L) { if (hi) ctx.restore(); break; }
@@ -102,77 +103,102 @@ function writeAlong(ctx, path, size, color, startCursor, highlight) {
     out.push(hit);
     s += sepW;
   }
-  return { hits: out, cursor };
+  return { hits: out, cursor: c };
 }
 
-// ---------------------------------------------------------------------------
-// Petal textures
-// ---------------------------------------------------------------------------
-const CONTOURS = [1, 0.84, 0.68, 0.52, 0.36];
-let cursor = 0;
-
-function makePetal(ring, px) {
-  const W = px, H = Math.round(px * BOX.h / BOX.w), k = W / BOX.w;
+// A drawable texture whose sentences can be looked up by UV and highlighted.
+function textTarget(W, H, paint) {
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext("2d");
-  const map = (x, y) => [(x - BOX.x) * k, (y - BOX.y) * k];
-  const start = cursor;
-  const lines = ring.colors.map((color, ci) => ({
-    path: polyline(PETAL, CONTOURS[ci], map),
-    size: ((ci === 0 ? 6.4 : 5.4 - ci * 0.25) / ring.s) * k,
-    color,
-  }));
-
-  function draw(hiLine, hiIndex) {
-    ctx.clearRect(0, 0, W, H);
-    // Velvet body: dark at the base, deep crimson toward the rim.
-    const outline = polyline(PETAL, 1, map);
-    ctx.beginPath();
-    outline.pts.forEach((p, n) => (n ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
-    ctx.closePath();
-    const base = map(0, 0), tip = map(0, -112);
-    const g = ctx.createLinearGradient(base[0], base[1], tip[0], tip[1]);
-    g.addColorStop(0, "#090205"); g.addColorStop(0.45, "#2a0510"); g.addColorStop(1, "#4d0a1d");
-    ctx.fillStyle = g; ctx.fill();
-    const r = ctx.createRadialGradient(base[0], base[1] - 70 * k, 4 * k, base[0], base[1] - 70 * k, 60 * k);
-    r.addColorStop(0, "rgba(140,20,50,.35)"); r.addColorStop(1, "rgba(140,20,50,0)");
-    ctx.fillStyle = r; ctx.fill();
-
-    let c = start;
-    ctx.shadowColor = "rgba(255,70,110,.55)";
-    ctx.shadowBlur = 2.5 * k;
-    const hits = lines.map((ln, li) => {
-      const res = writeAlong(ctx, ln.path, ln.size, ln.color, c, li === hiLine ? (n) => n === hiIndex : null);
-      c = res.cursor;
-      return res.hits;
-    });
-    ctx.shadowBlur = 0;
-    return { hits, end: c };
-  }
-
-  const first = draw(-1, -1);
-  cursor = first.end;
+  const startCursor = cursor;
+  const first = paint(ctx, startCursor, null);
+  cursor = first.cursor;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return { tex, hits: first.hits, draw, W, H };
+  const target = {
+    tex, lines: first.lines,
+    lookup(uv) {
+      const px = uv.x * W, py = (1 - uv.y) * H;
+      let best = null, bd = Infinity;
+      target.lines.forEach((line, li) => line.forEach((s, si) => s.pts.forEach((q) => {
+        const d = (q[0] - px) ** 2 + (q[1] - py) ** 2;
+        if (d < bd) { bd = d; best = { li, si, i: s.i }; }
+      })));
+      return best;
+    },
+    highlight(h) { paint(ctx, startCursor, h); tex.needsUpdate = true; },
+  };
+  return target;
 }
 
-// Curved petal surface: cupped across, tip curled outward. +Z faces the rose center.
-function petalGeometry(cup, curl) {
+// ===========================================================================
+// Rose petals
+// ===========================================================================
+const PETAL = { start: [0, 0], segs: [
+  [[-22, -6], [-60, -38], [-54, -80]],
+  [[-50, -106], [-24, -119], [0, -115]],
+  [[24, -119], [50, -106], [54, -80]],
+  [[60, -38], [22, -6], [0, 0]],
+] };
+const BOX = { x: -64, y: -124, w: 128, h: 130 };
+
+function petalTexture(px, s, colors) {
+  const W = px, H = Math.round(px * BOX.h / BOX.w), k = W / BOX.w;
+  const map = (x, y) => [(x - BOX.x) * k, (y - BOX.y) * k];
+  const outline = shapePoints(PETAL, 1, map);
+  const scales = [0.92, 0.78, 0.64, 0.5, 0.36].slice(0, colors.length);
+  const lines = scales.map((sc, ci) => ({
+    path: toPath(shapePoints(PETAL, sc, map)),
+    size: Math.min((ci === 0 ? 6.6 : 5.6 - ci * 0.3) / s, 11) * k,
+    color: colors[ci],
+  }));
+  return textTarget(W, H, (ctx, c0, hl) => {
+    ctx.clearRect(0, 0, W, H);
+    tracePath(ctx, outline);
+    const base = map(0, 0), tip = map(0, -112);
+    const g = ctx.createLinearGradient(base[0], base[1], tip[0], tip[1]);
+    g.addColorStop(0, "#1c0309"); g.addColorStop(0.4, "#5a0b20"); g.addColorStop(0.85, "#8e1633"); g.addColorStop(1, "#a52040");
+    ctx.fillStyle = g; ctx.fill();
+    ctx.save();
+    tracePath(ctx, outline); ctx.clip();
+    ctx.shadowColor = "rgba(255,80,120,.5)"; ctx.shadowBlur = 2.2 * k;
+    let c = c0;
+    const all = lines.map((ln, li) => {
+      const r = writeAlong(ctx, ln.path, ln.size, ln.color, c, hl && hl.li === li ? hl.si : -1);
+      c = r.cursor;
+      return r.hits;
+    });
+    ctx.restore();
+    return { lines: all, cursor: c };
+  });
+}
+
+// Shape mask for the plain velvet petal backs.
+const petalMask = (() => {
+  const W = 256, H = 260, k = W / BOX.w;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  x.fillStyle = "#000"; x.fillRect(0, 0, W, H);
+  tracePath(x, shapePoints(PETAL, 1, (a, b) => [(a - BOX.x) * k, (b - BOX.y) * k]));
+  x.fillStyle = "#fff"; x.fill();
+  return new THREE.CanvasTexture(c);
+})();
+
+// Curved petal: cupped across its width, edges rolled back and tip curled on outer petals.
+// +Z faces the rose center.
+function petalGeometry(cup, roll, curl) {
   const w = BOX.w / 100, h = BOX.h / 100;
-  const g = new THREE.PlaneGeometry(w, h, 16, 20);
-  const baseY = -h / 2 + (0 - BOX.y - BOX.h) / -100; // plane y of the petal base
-  g.translate(0, -baseY, 0);
-  const pos = g.attributes.position;
-  const colors = [];
+  const g = new THREE.PlaneGeometry(w, h, 18, 22);
+  g.translate(0, h / 2 - (BOX.y + BOX.h) / 100, 0);
+  const pos = g.attributes.position, colors = [];
   for (let n = 0; n < pos.count; n++) {
     const x = pos.getX(n), y = pos.getY(n);
-    const v = Math.max(0, y / 1.15), xn = x / 0.6;
-    const z = cup * xn * xn * (0.3 + 0.7 * Math.min(v, 1)) - curl * Math.pow(Math.max(0, v - 0.5), 2) * 2;
+    const v = Math.min(Math.max(y / 1.15, 0), 1.05), xn = x / 0.6, x2 = Math.min(xn * xn, 1.3);
+    const z = cup * x2 * (0.35 + 0.65 * v) - roll * x2 * v * v - curl * Math.pow(Math.max(0, v - 0.55), 2) * 2.4;
     pos.setZ(n, z);
-    const shade = (0.5 + 0.5 * Math.min(v, 1)) * (1 - 0.22 * Math.min(xn * xn, 1));
+    const shade = 0.55 + 0.45 * Math.min(v * 1.3, 1);
     colors.push(shade, shade, shade);
   }
   g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -180,146 +206,287 @@ function petalGeometry(cup, curl) {
   return g;
 }
 
-// ---------------------------------------------------------------------------
-// Scene
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Scene setup
+// ===========================================================================
 const canvas = document.getElementById("gl");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: "high-performance" });
 let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 renderer.setPixelRatio(pixelRatio);
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 60);
-const rose = new THREE.Group();
-scene.add(rose);
+const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 80);
 
-// Outer ring opens first and widest; the center stays tightly wrapped.
-const RINGS = [
-  { n: 7, s: 1.22, off: 0.20, turn: 0,  open: 1.32, delay: 0.25, cup: 0.16, curl: 0.38, px: 640, colors: ["#ff6f8c", "#f44d70", "#e03358", "#c42446", "#9d1836"] },
-  { n: 6, s: 1.04, off: 0.15, turn: 28, open: 1.05, delay: 0.75, cup: 0.20, curl: 0.26, px: 576, colors: ["#ff7d97", "#f8587a", "#e73d61", "#c92a4c"] },
-  { n: 5, s: 0.88, off: 0.11, turn: 10, open: 0.76, delay: 1.20, cup: 0.24, curl: 0.16, px: 512, colors: ["#ff8ea6", "#fb6585", "#ec476b", "#cf3254"] },
-  { n: 5, s: 0.70, off: 0.07, turn: 46, open: 0.46, delay: 1.60, cup: 0.28, curl: 0.06, px: 384, colors: ["#ffa1b5", "#ff7896", "#f2577a"] },
-  { n: 4, s: 0.52, off: 0.04, turn: 14, open: 0.24, delay: 1.95, cup: 0.30, curl: 0,    px: 320, colors: ["#ffb3c3", "#ff8aa4"] },
-  { n: 3, s: 0.38, off: 0.015, turn: 75, open: 0.10, delay: 2.25, cup: 0.32, curl: 0,   px: 256, colors: ["#ffc2cf", "#ff97ae"] },
-];
+scene.add(new THREE.HemisphereLight(0xffe0e8, 0x22040c, 1.7));
+const key = new THREE.DirectionalLight(0xfff2f2, 2.4); key.position.set(-2.5, 5, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff4d75, 1.4); rim.position.set(3, 1.5, -4); scene.add(rim);
 
-const petals = [];
+const head = new THREE.Group();        // spins
+const plant = new THREE.Group();       // stem and leaves, still
+scene.add(plant, head);
 const pickables = [];
-RINGS.forEach((ring, ri) => {
-  const geo = petalGeometry(ring.cup, ring.curl);
-  for (let j = 0; j < ring.n; j++) {
-    const p = makePetal(ring, ring.px);
-    const front = new THREE.MeshBasicMaterial({ map: p.tex, vertexColors: true, alphaTest: 0.35, side: THREE.FrontSide });
-    const back = new THREE.MeshBasicMaterial({ map: p.tex, color: 0x5a2030, alphaTest: 0.35, side: THREE.BackSide });
-    const pivot = new THREE.Object3D();
-    pivot.rotation.y = THREE.MathUtils.degToRad(j * 360 / ring.n + ring.turn);
-    const hinge = new THREE.Object3D();
-    hinge.position.set(0, ri * 0.01, -ring.off);
-    hinge.scale.setScalar(ring.s);
-    const mf = new THREE.Mesh(geo, front), mb = new THREE.Mesh(geo, back);
-    hinge.add(mf, mb);
-    pivot.add(hinge);
-    rose.add(pivot);
-    const petal = { ...p, hinge, ring, delay: ring.delay + j * 0.06, closed: 0.05 + ri * 0.01 };
-    hinge.rotation.x = -petal.closed;
-    mf.userData.petal = mb.userData.petal = petal;
-    pickables.push(mf, mb);
-    petals.push(petal);
+
+// Petals in a golden-angle spiral, like a real rose: tight upright center, open outer petals.
+const N = 26;
+const petals = [];
+for (let i = 0; i < N; i++) {
+  const t = i / (N - 1);
+  const s = 0.34 + 0.98 * Math.pow(t, 0.85);
+  const px = Math.round(224 + 420 * t);
+  const colors = t > 0.6 ? ["#ff7593", "#f85479", "#e83a60", "#cc2a4d", "#a71b3b"]
+    : t > 0.3 ? ["#ff86a1", "#fb5f81", "#ea4166", "#cf3254"]
+    : ["#ffa9bb", "#ff7c99", "#f2587b"];
+  const target = petalTexture(px, s, colors);
+  const geo = petalGeometry(0.42 - 0.3 * t, t > 0.45 ? 0.55 * (t - 0.45) / 0.55 : 0, 0.34 * Math.max(0, t - 0.35));
+  const front = new THREE.MeshLambertMaterial({
+    map: target.tex, emissive: 0xffffff, emissiveMap: target.tex, emissiveIntensity: 0.32,
+    vertexColors: true, alphaTest: 0.5, alphaToCoverage: true,
+  });
+  const back = new THREE.MeshLambertMaterial({
+    color: 0x8a1a34, emissive: 0x2a0410, alphaMap: petalMask, alphaTest: 0.5, alphaToCoverage: true, side: THREE.BackSide,
+  });
+  const pivot = new THREE.Object3D();
+  pivot.rotation.y = i * 2.39996;
+  const hinge = new THREE.Object3D();
+  hinge.position.set(0, 0.02 * (1 - t), -(0.015 + 0.2 * t));
+  hinge.scale.setScalar(s);
+  const mf = new THREE.Mesh(geo, front), mb = new THREE.Mesh(geo, back);
+  mf.userData.target = mb.userData.target = target;
+  hinge.add(mf, mb); pivot.add(hinge); head.add(pivot);
+  pickables.push(mf, mb);
+  petals.push({ hinge, open: 0.04 + 1.32 * Math.pow(t, 1.5), closed: 0.03 + 0.05 * t, delay: 0.9 + (1 - t) * 2.2 });
+}
+
+// Sepals under the head.
+(function sepals() {
+  const c = document.createElement("canvas"); c.width = 128; c.height = 256;
+  const x = c.getContext("2d");
+  const g = x.createLinearGradient(0, 256, 0, 0); g.addColorStop(0, "#14361c"); g.addColorStop(1, "#4f9e5e");
+  x.fillStyle = g; x.beginPath(); x.moveTo(64, 256); x.bezierCurveTo(8, 200, 36, 70, 64, 0); x.bezierCurveTo(92, 70, 120, 200, 64, 256); x.fill();
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const geo = new THREE.PlaneGeometry(0.4, 0.85, 4, 8); geo.translate(0, 0.425, 0);
+  const mat = new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.4, side: THREE.DoubleSide });
+  for (let j = 0; j < 5; j++) {
+    const pv = new THREE.Object3D(); pv.rotation.y = j * Math.PI * 2 / 5 + 0.3;
+    const h = new THREE.Object3D(); h.position.set(0, -0.06, -0.1); h.rotation.x = -2.1;
+    h.add(new THREE.Mesh(geo, mat)); pv.add(h); head.add(pv);
   }
+  const hip = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), new THREE.MeshLambertMaterial({ color: 0x2f6b3c }));
+  hip.position.y = -0.1; hip.scale.y = 0.8; head.add(hip);
+})();
+
+// ===========================================================================
+// Stem: a curved tube wrapped in green text, with thorns
+// ===========================================================================
+const STEM_LEN = 7.6;
+const stemCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, -0.08, 0), new THREE.Vector3(0.05, -1.5, 0.03), new THREE.Vector3(-0.05, -3.0, 0),
+  new THREE.Vector3(0.05, -4.5, -0.03), new THREE.Vector3(-0.04, -6.0, 0), new THREE.Vector3(0, -STEM_LEN, 0),
+]);
+const STEM_R = 0.065;
+(function stem() {
+  const W = 2048, H = 256, ROWS = 3, rowH = H / ROWS;
+  const repeat = (STEM_LEN * (H / (2 * Math.PI * STEM_R))) / W;
+  const target = textTarget(W, H, (ctx, c0, hl) => {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#173f20"); g.addColorStop(0.5, "#24592f"); g.addColorStop(1, "#173f20");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.font = `600 ${rowH * 0.5}px ${FONT}`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    let c = c0;
+    const lines = [];
+    for (let r = 0; r < ROWS; r++) {
+      const y = rowH * (r + 0.5), hits = [];
+      let x = 0;
+      while (x < W) {
+        const i = c++ % phrases.length, txt = phrases[i].text + "  ·  ", w = ctx.measureText(txt).width;
+        ctx.fillStyle = hl && hl.li === r && hl.si === hits.length ? "#ffffff" : "#8fe09c";
+        ctx.fillText(txt, x, y);
+        if (x + w > W) ctx.fillText(txt, x - W, y);
+        const pts = [];
+        for (let q = 0; q <= 6; q++) pts.push([(x + w * q / 6) % W, y]);
+        hits.push({ i, pts });
+        x += w;
+      }
+      lines.push(hits);
+    }
+    return { lines, cursor: c };
+  });
+  target.tex.wrapS = target.tex.wrapT = THREE.RepeatWrapping;
+  target.tex.repeat.set(repeat, 1);
+  const baseLookup = target.lookup;
+  target.lookup = (uv) => baseLookup({ x: (uv.x * repeat) % 1, y: uv.y });
+  const mesh = new THREE.Mesh(
+    new THREE.TubeGeometry(stemCurve, 160, STEM_R, 12, false),
+    new THREE.MeshLambertMaterial({ map: target.tex, emissive: 0xffffff, emissiveMap: target.tex, emissiveIntensity: 0.25 }),
+  );
+  mesh.userData.target = target;
+  plant.add(mesh); pickables.push(mesh);
+
+  const thornMat = new THREE.MeshLambertMaterial({ color: 0x6b2a22 });
+  const thornGeo = new THREE.ConeGeometry(0.03, 0.12, 6); thornGeo.translate(0, 0.06, 0);
+  for (let n = 0; n < 9; n++) {
+    const u = 0.08 + n * 0.1 + 0.03 * Math.sin(n * 7);
+    const p = stemCurve.getPointAt(u), a = n * 2.4;
+    const th = new THREE.Mesh(thornGeo, thornMat);
+    th.position.copy(p).add(new THREE.Vector3(Math.cos(a) * STEM_R, 0, Math.sin(a) * STEM_R));
+    th.lookAt(p.clone().add(new THREE.Vector3(Math.cos(a), -0.6, Math.sin(a))));
+    th.rotateX(Math.PI / 2);
+    plant.add(th);
+  }
+})();
+
+// ===========================================================================
+// Leaves: 3D leaves holding the photos, with a border of green text
+// ===========================================================================
+const LEAF_Y = [-1.55, -2.75, -3.95, -5.15, -6.35];
+const leaves = [];
+function loadPhoto(srcs) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => (srcs.length > 1 ? loadPhoto(srcs.slice(1)).then(resolve) : resolve(null));
+    img.src = srcs[0];
+  });
+}
+function leafTexture(photo, angle) {
+  const W = 1024, H = 640, cx = 520, cy = 320;
+  const LEAF = { start: [-480, 0], segs: [[[-300, -300], [200, -330], [470, 0]], [[200, 330], [-300, 300], [-480, 0]]] };
+  const id = (x, y) => [x + cx, y + cy];
+  const outer = shapePoints(LEAF, 1, id, 60);
+  // Serrated edge
+  const serr = outer.map((p, n) => {
+    const a = outer[Math.max(0, n - 1)], b = outer[Math.min(outer.length - 1, n + 1)];
+    const nx = b[1] - a[1], ny = -(b[0] - a[0]), l = Math.hypot(nx, ny) || 1, o = n % 4 < 2 ? 7 : -3;
+    return [p[0] + nx / l * o, p[1] + ny / l * o];
+  });
+  const inner = shapePoints(LEAF, 0.84, id, 60);
+  const textPath = toPath(shapePoints(LEAF, 0.92, id, 60));
+  return textTarget(W, H, (ctx, c0, hl) => {
+    ctx.clearRect(0, 0, W, H);
+    tracePath(ctx, serr);
+    const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#2e7a3e"); g.addColorStop(1, "#163f20");
+    ctx.fillStyle = g; ctx.fill();
+    ctx.strokeStyle = "#7fd08c"; ctx.lineWidth = 3; ctx.stroke();
+    ctx.save();
+    tracePath(ctx, inner); ctx.clip();
+    if (photo) {
+      // Counter-rotate the photo so it stands upright once the leaf is angled.
+      const bw = 820, bh = 520, ca = Math.abs(Math.cos(angle)), sa = Math.abs(Math.sin(angle));
+      const needW = bw * ca + bh * sa, needH = bw * sa + bh * ca;
+      const sc = Math.max(needW / photo.width, needH / photo.height);
+      ctx.translate(cx, cy); ctx.rotate(angle);
+      ctx.drawImage(photo, -photo.width * sc / 2, -photo.height * sc / 2, photo.width * sc, photo.height * sc);
+    } else {
+      ctx.fillStyle = "#1f4d2a"; ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+    tracePath(ctx, inner); ctx.strokeStyle = "rgba(160,240,170,.6)"; ctx.lineWidth = 3; ctx.stroke();
+    ctx.shadowColor = "rgba(120,255,150,.45)"; ctx.shadowBlur = 4;
+    const r = writeAlong(ctx, textPath, 30, "#b9f5c2", c0, hl ? hl.si : -1);
+    ctx.shadowBlur = 0;
+    return { lines: [r.hits], cursor: r.cursor };
+  });
+}
+function leafGeometry() {
+  const w = 1.6, h = 1.0;
+  const g = new THREE.PlaneGeometry(w, h, 24, 14);
+  g.translate(w / 2 - 0.04 * w, 0, 0);
+  const pos = g.attributes.position;
+  for (let n = 0; n < pos.count; n++) {
+    const x = pos.getX(n), y = pos.getY(n), u = x / w, yn = y / (h / 2);
+    pos.setZ(n, -0.09 * yn * yn + 0.16 * u * u);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const leafGeo = leafGeometry();
+LEAF_Y.forEach((y, i) => {
+  const right = i % 2 === 1;
+  const angle = right ? 0.5 : Math.PI - 0.5;
+  const u = -y / STEM_LEN, p = stemCurve.getPointAt(Math.min(u, 1));
+  const root = new THREE.Object3D(); root.position.copy(p); root.position.z += 0.02;
+  const petiole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 0.22, 8), new THREE.MeshLambertMaterial({ color: 0x2f6b3c }));
+  petiole.rotation.z = -Math.PI / 2; petiole.position.x = 0.11;
+  const blade = new THREE.Object3D(); blade.position.x = 0.2;
+  root.add(petiole, blade);
+  plant.add(root);
+  const leaf = { root, blade, angle, right, y, shown: 0, target: 0, mesh: null };
+  root.scale.setScalar(0.001);
+  leaves.push(leaf);
+  loadPhoto(["leaf" + (i + 1) + ".jpg", "photos/leaf" + (i + 1) + ".jpg"]).then((photo) => {
+    const target = leafTexture(photo, angle);
+    const mat = new THREE.MeshBasicMaterial({ map: target.tex, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(leafGeo, mat);
+    mesh.userData.target = target;
+    blade.add(mesh); pickables.push(mesh); leaf.mesh = mesh;
+  });
 });
 
-// Sepals: five green points under the petals.
-(function sepals() {
-  const c = document.createElement("canvas");
-  c.width = 128; c.height = 256;
-  const x = c.getContext("2d");
-  const g = x.createLinearGradient(0, 256, 0, 0);
-  g.addColorStop(0, "#0e2a14"); g.addColorStop(1, "#3f8a4f");
-  x.fillStyle = g;
-  x.beginPath(); x.moveTo(64, 256); x.bezierCurveTo(10, 200, 30, 80, 64, 0); x.bezierCurveTo(98, 80, 118, 200, 64, 256); x.fill();
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  const geo = new THREE.PlaneGeometry(0.45, 0.9, 4, 8); geo.translate(0, 0.45, 0);
-  const mat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.4, side: THREE.DoubleSide });
-  for (let j = 0; j < 5; j++) {
-    const pivot = new THREE.Object3D(); pivot.rotation.y = j * Math.PI * 2 / 5 + 0.3;
-    const h = new THREE.Object3D(); h.position.z = -0.12; h.position.y = -0.05; h.rotation.x = -2.05;
-    h.add(new THREE.Mesh(geo, mat)); pivot.add(h); rose.add(pivot);
-  }
-})();
-
-// Stem made of green text, running down out of the frame.
-(function stem() {
-  const c = document.createElement("canvas");
-  c.width = 256; c.height = 1024;
-  const x = c.getContext("2d");
-  x.fillStyle = "#0f2a17"; x.fillRect(0, 0, 256, 1024);
-  x.font = `600 34px ${FONT}`; x.fillStyle = "#6fc07c";
-  for (let col = 0; col < 4; col++) {
-    x.save(); x.translate(20 + col * 64, 0); x.rotate(Math.PI / 2);
-    let s = "", n = col * 7;
-    while (s.length < 60) s += phrases[n++ % phrases.length].text + " · ";
-    x.fillText(s, 0, 0); x.restore();
-  }
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(1, 6);
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 18, 14, 1, true), new THREE.MeshBasicMaterial({ map: tex }));
-  m.position.y = -9;
-  rose.add(m);
-})();
-
-// Drifting sparkles.
+// Sparkles drifting up around the whole plant.
 const sparkles = (function () {
-  const N = 140, pos = new Float32Array(N * 3), speed = new Float32Array(N);
-  for (let n = 0; n < N; n++) {
-    const r = 0.6 + Math.random() * 2.4, a = Math.random() * Math.PI * 2;
-    pos[n * 3] = Math.cos(a) * r; pos[n * 3 + 1] = -1.5 + Math.random() * 4; pos[n * 3 + 2] = Math.sin(a) * r;
-    speed[n] = 0.05 + Math.random() * 0.12;
+  const n = 220, pos = new Float32Array(n * 3), speed = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const r = 0.5 + Math.random() * 2.6, a = Math.random() * Math.PI * 2;
+    pos[k * 3] = Math.cos(a) * r; pos[k * 3 + 1] = -8 + Math.random() * 10.5; pos[k * 3 + 2] = Math.sin(a) * r - 0.4;
+    speed[k] = 0.04 + Math.random() * 0.1;
   }
   const c = document.createElement("canvas"); c.width = c.height = 64;
   const x = c.getContext("2d"), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, "rgba(255,220,230,1)"); g.addColorStop(0.3, "rgba(255,120,150,.6)"); g.addColorStop(1, "rgba(255,80,120,0)");
+  g.addColorStop(0, "rgba(255,225,235,1)"); g.addColorStop(0.3, "rgba(255,120,150,.55)"); g.addColorStop(1, "rgba(255,80,120,0)");
   x.fillStyle = g; x.fillRect(0, 0, 64, 64);
   const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  const mat = new THREE.PointsMaterial({ size: 0.07, map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
+  const mat = new THREE.PointsMaterial({ size: 0.06, map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
   const pts = new THREE.Points(geo, mat);
   scene.add(pts);
-  return { pts, pos, speed, mat, N };
+  return { pos, speed, mat, pts, n };
 })();
 
-// ---------------------------------------------------------------------------
-// Camera
-// ---------------------------------------------------------------------------
-const view = { elev: 0.22, target: new THREE.Vector3(0, 0.15, 0), dist: 6 };
-const zoom = { t: 0, from: null, to: null, active: false, dir: 0 };
-
+// ===========================================================================
+// Camera: bloom view at the top, then the page scroll walks it down the stem
+// ===========================================================================
+let dHead = 6, dSide = 6, dAll = 12;
 function frame() {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   const vf = THREE.MathUtils.degToRad(camera.fov);
   const hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
-  view.dist = Math.max(1.85 / Math.tan(hf / 2), 2.0 / Math.tan(vf / 2));
+  dHead = Math.max(1.8 / Math.tan(hf / 2), 2.0 / Math.tan(vf / 2));
+  dSide = Math.max(1.95 / Math.tan(hf / 2), 1.6 / Math.tan(vf / 2));
+  dAll = Math.max(2.1 / Math.tan(hf / 2), 5.7 / Math.tan(vf / 2));
   camera.updateProjectionMatrix();
 }
-function baseCamera(elev, out) {
-  // Look a little below the rose so it sits in the upper part of the screen.
-  const t = view.target.clone().add(new THREE.Vector3(0, -0.35, 0));
-  const p = new THREE.Vector3(0, Math.sin(elev), Math.cos(elev)).multiplyScalar(view.dist).add(t);
-  out.pos = p; out.look = t;
-  return out;
+const smooth = (a, b, t) => { t = Math.min(Math.max((t - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+function scrollProgress() {
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  return max > 0 ? Math.min(Math.max(window.scrollY / max, 0), 1) : 0;
+}
+// Where the camera wants to be for a scroll position (p) and bloom progress (b).
+function desired(p, b, out) {
+  const enter = smooth(0, 0.12, p), outro = smooth(0.86, 1, p);
+  const walk = smooth(0.08, 0.86, p);
+  let ty = lerp(-0.35, -1.2, enter);
+  ty = lerp(ty, -6.4, walk);
+  ty = lerp(ty, -3.05, outro);
+  const elev = lerp(lerp(0.25 + 0.7 * b, 0.12, enter), 0.1, outro);
+  const dist = lerp(lerp(dHead, dSide, enter), dAll, outro);
+  out.look.set(0, ty, 0);
+  out.pos.set(0, ty + Math.sin(elev) * dist, Math.cos(elev) * dist);
+  return { p, enter };
 }
 
-// ---------------------------------------------------------------------------
-// Animation loop
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Loop
+// ===========================================================================
 const ease = (t) => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 3);
 const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-let start = 0, last = 0, spin = 0, running = true, visible = true;
-const hint = document.getElementById("hint");
-const cam = { pos: new THREE.Vector3(), look: new THREE.Vector3() };
-let slowFrames = 0, measured = 0;
+const hint = document.getElementById("hint"), endEl = document.getElementById("end");
+const want = { pos: new THREE.Vector3(), look: new THREE.Vector3() };
+const camLook = new THREE.Vector3();
+const zoom = { dir: 0, t: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), from: { pos: new THREE.Vector3(), look: new THREE.Vector3() } };
+let start = 0, last = 0, spin = 0, visible = true, first = true, measured = 0, slow = 0;
 
 function tick(now) {
-  if (!running) return;
   requestAnimationFrame(tick);
   if (!visible) { last = now; return; }
   if (!start) start = now;
@@ -327,42 +494,57 @@ function tick(now) {
   last = now;
   const t = (now - start) / 1000;
 
-  // Drop resolution on slow phones after the first seconds.
-  if (t > 1 && t < 4 && pixelRatio > 1.25) {
-    measured++; if (dt > 0.024) slowFrames++;
-    if (measured === 60 && slowFrames > 20) { pixelRatio = 1.25; renderer.setPixelRatio(pixelRatio); frame(); }
+  // Lower the resolution if the phone struggles.
+  if (t > 1 && pixelRatio > 1.2 && measured < 90) {
+    measured++; if (dt > 0.024) slow++;
+    if (measured === 90 && slow > 35) { pixelRatio = 1.2; renderer.setPixelRatio(pixelRatio); frame(); }
   }
 
-  for (const p of petals) {
-    const k = ease((t - p.delay) / 2.8);
-    p.hinge.rotation.x = -(p.closed + (p.ring.open - p.closed) * k);
-  }
-  const b = ease(t / 4.5);
-  rose.scale.setScalar(0.72 + 0.28 * b);
-  if (!zoom.active && !zoom.dir) spin += dt * 0.16;
-  rose.rotation.y = spin;
-  if (t > 4.6 && !hint.classList.contains("on")) hint.classList.add("on");
+  for (const pt of petals) pt.hinge.rotation.x = -(pt.closed + (pt.open - pt.closed) * ease((t - pt.delay) / 3));
+  const b = ease((t - 0.4) / 5);
+  head.scale.setScalar(0.75 + 0.25 * b);
+  if (zoom.dir === 0) spin += dt * 0.14;
+  head.rotation.y = spin;
 
-  sparkles.mat.opacity = 0.85 * ease((t - 1.5) / 2);
-  for (let n = 0; n < sparkles.N; n++) {
-    let y = sparkles.pos[n * 3 + 1] + sparkles.speed[n] * dt;
-    if (y > 2.6) y = -1.5;
-    sparkles.pos[n * 3 + 1] = y;
+  const st = desired(scrollProgress(), b, want);
+  // Leaves unfold one by one as the camera reaches them, then stay open.
+  for (const lf of leaves) {
+    if (want.look.y < lf.y + 0.75 && t > 4) lf.target = 1;
+    lf.shown += (lf.target - lf.shown) * (1 - Math.exp(-dt * 2.6));
+    const k = lf.shown;
+    lf.root.scale.setScalar(Math.max(0.001, k));
+    lf.root.rotation.z = lerp(lf.right ? 1.35 : Math.PI - 1.35, lf.angle, k);
+    lf.blade.rotation.x = (1 - k) * 1.3;
+  }
+  hint.classList.toggle("on", t > 5 && st.p < 0.03);
+  endEl.style.opacity = smooth(0.9, 1, st.p).toFixed(3);
+
+  sparkles.mat.opacity = 0.8 * ease((t - 1.5) / 2);
+  for (let k = 0; k < sparkles.n; k++) {
+    let y = sparkles.pos[k * 3 + 1] + sparkles.speed[k] * dt;
+    if (y > 2.5) y = -8;
+    sparkles.pos[k * 3 + 1] = y;
   }
   sparkles.pts.geometry.attributes.position.needsUpdate = true;
-  sparkles.pts.rotation.y = -spin * 0.4;
 
-  baseCamera(0.25 + 0.7 * b, cam);
   if (zoom.dir) {
     zoom.t = Math.min(1, zoom.t + dt / 0.9);
-    const k = easeIO(zoom.dir > 0 ? zoom.t : 1 - zoom.t);
-    camera.position.lerpVectors(cam.pos, zoom.pos, k);
-    camera.lookAt(new THREE.Vector3().lerpVectors(cam.look, zoom.look, k));
-    if (zoom.t >= 1 && zoom.dir < 0) { zoom.dir = 0; zoom.active = false; }
+    const k = easeIO(zoom.t);
+    if (zoom.dir > 0) {
+      camera.position.lerpVectors(zoom.from.pos, zoom.pos, k);
+      camLook.lerpVectors(zoom.from.look, zoom.look, k);
+    } else {
+      camera.position.lerpVectors(zoom.pos, want.pos, k);
+      camLook.lerpVectors(zoom.look, want.look, k);
+      if (zoom.t >= 1) zoom.dir = 0;
+    }
+  } else if (first) {
+    camera.position.copy(want.pos); camLook.copy(want.look); first = false;
   } else {
-    camera.position.copy(cam.pos);
-    camera.lookAt(cam.look);
+    const f = 1 - Math.exp(-dt * 7);
+    camera.position.lerp(want.pos, f); camLook.lerp(want.look, f);
   }
+  camera.lookAt(camLook);
   renderer.render(scene, camera);
 }
 
@@ -375,195 +557,59 @@ window.addEventListener("resize", () => {
   if (window.innerWidth === lastW && Math.abs(window.innerHeight - lastH) < 120) return;
   lastW = window.innerWidth; lastH = window.innerHeight;
   frame();
-  buildStem();
 });
-new IntersectionObserver((e) => { visible = e[0].isIntersecting; }).observe(canvas);
 document.addEventListener("visibilitychange", () => { visible = !document.hidden; });
 
-// ---------------------------------------------------------------------------
-// Tap: zoom in on the sentence and explain it
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Tap: fly to the sentence and explain it
+// ===========================================================================
 const root = document.documentElement;
 const card = {
   lang: document.getElementById("card-lang"), native: document.getElementById("card-native"),
   en: document.getElementById("card-en"), lit: document.getElementById("card-lit"),
 };
-function showCard(p) {
+const raycaster = new THREE.Raycaster();
+let zoomed = null;
+
+function tap(x, y) {
+  const ndc = new THREE.Vector2((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObjects(pickables, false)[0];
+  if (!hit || !hit.uv) return;
+  const target = hit.object.userData.target;
+  const found = target.lookup(hit.uv);
+  if (!found) return;
+  target.highlight(found);
+  zoomed = target;
+
+  zoom.from.pos.copy(camera.position); zoom.from.look.copy(camLook);
+  const dir = camera.position.clone().sub(hit.point).normalize();
+  zoom.pos.copy(hit.point).add(dir.multiplyScalar(1.6));
+  zoom.look.copy(hit.point);
+  zoom.t = 0; zoom.dir = 1;
+
+  const p = phrases[found.i];
   card.lang.textContent = p.lang;
   card.native.textContent = p.text;
   card.en.textContent = p.lang === "English" ? "" : "English: " + english;
   card.lit.textContent = p.lit ? "Word for word: \u201C" + p.lit + "\u201D" : "";
   root.classList.add("zoomed");
 }
-
-const raycaster = new THREE.Raycaster();
-let zoomedPetal = null, zoomedDom = null;
-
-function tapRose(x, y) {
-  const r = canvas.getBoundingClientRect();
-  const ndc = new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
-  const hit = raycaster.intersectObjects(pickables, false)[0];
-  if (!hit || !hit.uv) return false;
-  const petal = hit.object.userData.petal;
-  const px = hit.uv.x * petal.W, py = (1 - hit.uv.y) * petal.H;
-  let best = null, bd = Infinity;
-  petal.hits.forEach((line, li) => line.forEach((s, si) => s.pts.forEach((q) => {
-    const d = (q[0] - px) ** 2 + (q[1] - py) ** 2;
-    if (d < bd) { bd = d; best = { li, si, i: s.i }; }
-  })));
-  if (!best) return false;
-
-  petal.draw(best.li, best.si);
-  petal.tex.needsUpdate = true;
-  zoomedPetal = petal;
-
-  const point = hit.point.clone();
-  const dir = camera.position.clone().sub(point).normalize();
-  zoom.pos = point.clone().add(dir.multiplyScalar(view.dist * 0.36));
-  zoom.look = point;
-  zoom.t = 0; zoom.dir = 1; zoom.active = true;
-  showCard(phrases[best.i]);
-  return true;
-}
-
-function unzoomRose() {
+function unzoom() {
+  const tg = zoomed; zoomed = null;
   zoom.t = 0; zoom.dir = -1;
-  const p = zoomedPetal; zoomedPetal = null;
-  setTimeout(() => { p.draw(-1, -1); p.tex.needsUpdate = true; }, 500);
+  setTimeout(() => tg.highlight(null), 450);
   root.classList.remove("zoomed");
 }
-
-// Leaves and stem are flat page content: zoom them with a CSS transform.
-function nearestSentence(x, y) {
-  for (let r = 0; r <= 40; r += 8) {
-    const steps = r ? 8 : 1;
-    for (let n = 0; n < steps; n++) {
-      const a = n / steps * Math.PI * 2;
-      for (const h of document.elementsFromPoint(x + r * Math.cos(a), y + r * Math.sin(a))) {
-        const t = h.closest && h.closest("tspan[data-i]");
-        if (t) return t;
-      }
-    }
-  }
-  return null;
-}
-function tapDom(x, y) {
-  const span = nearestSentence(x, y);
-  if (!span) return;
-  const cont = span.closest(".zoomable");
-  const r = cont.getBoundingClientRect();
-  cont.style.transformOrigin = (x - r.left) + "px " + (y - r.top) + "px";
-  cont.style.transform = "translate(" + (innerWidth / 2 - x) + "px," + (innerHeight * 0.34 - y) + "px) scale(2.5)";
-  cont.classList.add("zoom-target");
-  span.classList.add("hit");
-  zoomedDom = { cont, span };
-  showCard(phrases[+span.getAttribute("data-i")]);
-}
-function unzoomDom() {
-  const z = zoomedDom; zoomedDom = null;
-  z.cont.style.transform = "";
-  z.span.classList.remove("hit");
-  setTimeout(() => z.cont.classList.remove("zoom-target"), 800);
-  root.classList.remove("zoomed");
-}
-
 document.addEventListener("click", (e) => {
   if (e.target.closest("#share")) return;
-  if (zoomedPetal) return unzoomRose();
-  if (zoomedDom) return unzoomDom();
-  if (e.target === canvas) { if (tapRose(e.clientX, e.clientY)) return; }
-  tapDom(e.clientX, e.clientY);
+  if (zoomed) return unzoom();
+  tap(e.clientX, e.clientY);
 });
 
-// ---------------------------------------------------------------------------
-// Below the rose: stem and photo leaves, revealed one by one on scroll
-// ---------------------------------------------------------------------------
-const NS = "http://www.w3.org/2000/svg", XL = "http://www.w3.org/1999/xlink";
-function el(tag, attrs, parent) {
-  const n = document.createElementNS(NS, tag);
-  for (const k in attrs) n.setAttribute(k, attrs[k]);
-  if (parent) parent.appendChild(n);
-  return n;
-}
-let svgCursor = 0, pid = 0;
-function svgAlong(svg, d, size, color) {
-  const defs = svg.querySelector("defs") || el("defs", {}, svg);
-  const id = "p" + pid++;
-  const p = el("path", { id, d, fill: "none" }, defs);
-  const need = p.getTotalLength() / (size * 0.42) + 8;
-  const t = el("text", { "font-size": size, fill: color }, svg);
-  const tp = el("textPath", { href: "#" + id }, t);
-  tp.setAttributeNS(XL, "xlink:href", "#" + id);
-  let chars = 0;
-  while (chars < need) {
-    const i = svgCursor++ % phrases.length;
-    const s = el("tspan", { "data-i": i }, tp);
-    s.textContent = phrases[i].text + "  ·  ";
-    chars += s.textContent.length;
-  }
-}
-const LEAF = { start: [0, 0], segs: [[[35, -42], [115, -52], [165, 0]], [[115, 52], [35, 42], [0, 0]]] };
-function shapeD(shape, s, rot, tx, ty) {
-  const c = Math.cos(rot), sn = Math.sin(rot);
-  const f = (p) => [(p[0] * s * c - p[1] * s * sn + tx).toFixed(2), (p[0] * s * sn + p[1] * s * c + ty).toFixed(2)].join(",");
-  return "M" + f(shape.start) + shape.segs.map((seg) => " C" + seg.map(f).join(" ")).join("") + " Z";
-}
-function setPhoto(img, srcs) {
-  const probe = new Image();
-  probe.onload = () => { img.setAttribute("href", srcs[0]); img.setAttributeNS(XL, "xlink:href", srcs[0]); };
-  probe.onerror = () => { if (srcs.length > 1) setPhoto(img, srcs.slice(1)); };
-  probe.src = srcs[0];
-}
-
-const leavesEl = document.getElementById("leaves");
-for (let i = 0; i < 5; i++) {
-  const right = i % 2 === 1;
-  const blk = document.createElement("div");
-  blk.className = "leafblk zoomable";
-  leavesEl.appendChild(blk);
-  const svg = el("svg", { viewBox: "0 0 400 300" }, blk);
-  const d = shapeD(LEAF, 1.35, (right ? -28 : -152) * Math.PI / 180, 200, 275);
-  const defs = el("defs", {}, svg);
-  el("path", { d }, el("clipPath", { id: "leafclip" + i }, defs));
-  const bb = el("path", { d }, defs).getBBox();
-  const g = el("g", { class: "leafg", style: "--r:" + (right ? -35 : 35) + "deg" }, svg);
-  el("path", { d, fill: "url(#leafgrad)" }, g);
-  const img = el("image", { x: bb.x, y: bb.y, width: bb.width, height: bb.height, preserveAspectRatio: "xMidYMid slice", "clip-path": "url(#leafclip" + i + ")" }, g);
-  setPhoto(img, ["leaf" + (i + 1) + ".jpg", "photos/leaf" + (i + 1) + ".jpg"]);
-  el("path", { d, fill: "none", stroke: "#2f6b3c", "stroke-width": 1.6 }, g);
-  svgAlong(g, d, 7, "#8fe09c");
-}
 document.getElementById("end-text").textContent = english;
 document.getElementById("end-count").textContent = "in " + phrases.length + " languages";
 
-const stemwrap = document.getElementById("stemwrap");
-function buildStem() {
-  const top = document.getElementById("bloom").offsetHeight;
-  const last = leavesEl.lastElementChild;
-  const bottom = last.offsetTop + last.offsetHeight * (275 / 300);
-  const H = bottom - top, W = document.documentElement.clientWidth;
-  stemwrap.style.top = top + "px";
-  stemwrap.style.height = H + "px";
-  stemwrap.innerHTML = "";
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none" }, stemwrap);
-  [-3, 3].forEach((dx, n) => svgAlong(svg, `M${W / 2 + dx},0 L${W / 2 + dx},${H.toFixed(0)}`, 7, ["#4f9e5e", "#6fc07c"][n]));
-}
-buildStem();
-
-const io = new IntersectionObserver((entries) => {
-  entries.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("shown"); io.unobserve(e.target); } });
-}, { threshold: 0.45 });
-document.querySelectorAll(".leafblk").forEach((b) => io.observe(b));
-
-function onScroll() {
-  if (window.scrollY > 30) { root.classList.add("scrolled"); window.removeEventListener("scroll", onScroll); }
-}
-window.addEventListener("scroll", onScroll, { passive: true });
-
-// ---------------------------------------------------------------------------
-// Share
-// ---------------------------------------------------------------------------
 const share = document.getElementById("share");
 share.addEventListener("click", () => {
   const url = location.href;
